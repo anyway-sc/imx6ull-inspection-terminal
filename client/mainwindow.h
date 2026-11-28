@@ -10,11 +10,12 @@ QT_BEGIN_NAMESPACE
 class QLabel;
 class QFileDialog;
 class QPushButton;
-class QTcpSocket;
 class QTimer;
 class QResizeEvent;
 class QStackedWidget;
 QT_END_NAMESPACE
+
+class DeviceConnection;
 
 class MainWindow : public QMainWindow
 {
@@ -59,7 +60,6 @@ private:
     void recoverCameraError();
     void toggleAutoRefresh();
     void stopAutoRefresh();
-    void readSocketData();
     void handleReply(const QByteArray &line);
     void finishSensorRequest();
     void failSensorRequest(const QString &message, bool retryDeviceRead = false);
@@ -75,7 +75,7 @@ private:
     void clearRequestedSensorValues();
     void updateButtons();
 
-    QTcpSocket *socket = nullptr;
+    DeviceConnection *connection = nullptr;
     QTimer *sensorTimer = nullptr;
     QTimer *refreshTimer = nullptr;
     QTimer *cameraTimer = nullptr;
@@ -83,7 +83,6 @@ private:
     QTimer *sr04StaleTimer = nullptr;
     QTimer *sr501StaleTimer = nullptr;
     QTimer *sentinelCountdownTimer = nullptr;
-    QByteArray receiveBuffer;
     quint32 nextRequestId = 0;
     quint32 pendingRequestId = 0;
     bool waitingSensorReply = false;
@@ -102,8 +101,6 @@ private:
     QElapsedTimer reverseSampleClock;
     quint64 previewFrames = 0;
     quint32 pendingCameraRequestId = 0;
-    quint32 incomingJpegId = 0;
-    qsizetype incomingJpegBytes = 0;
     QPixmap photo;
     QByteArray photoJpeg;
     QFileDialog *saveDialog = nullptr;

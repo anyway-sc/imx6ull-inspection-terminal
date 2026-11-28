@@ -191,8 +191,35 @@ def check_slow_reader_and_signal(executable):
         server.close()
 
 
+def check_backpressure_progress(executable):
+    server = Server(executable, delay=0, size=4 * 1024 * 1024)
+    connection = None
+    try:
+        connection = Connection(small_buffer=True)
+        connection.send(b"CAPTURE_JPEG 40\n")
+        assert connection.reader.readline(128) == b"JPEG 40 4194304\n"
+        child = server.children()[0]
+        # 不读取图片：网络线程仍应处理 SIGCHLD / waitpid，不能等满 5 秒。
+        os.kill(child, signal.SIGKILL)
+        wait_for(lambda: child not in server.children(), timeout=2)
+        # 同时仍读取新命令；超长命令应立即关闭连接，不能卡在图片发送中。
+        connection.send(b"x" * 128)
+        wait_for(server.idle, timeout=2)
+        connection.close()
+        connection = None
+        server.stop()
+        print("通过：图片背压期间继续处理子进程退出与网络输入")
+    finally:
+        if connection is not None:
+            connection.close()
+        log = server.close()
+        if sys.exc_info()[0] is not None:
+            print(log)
+
+
 if __name__ == "__main__":
     assert sys.platform.startswith("linux"), "网络集成测试需要 Linux /proc"
     CAMERA_SERVICE = str(Path(sys.argv[2]).resolve())
     check_protocol_and_reconnect(str(Path(sys.argv[1]).resolve()))
     check_slow_reader_and_signal(str(Path(sys.argv[1]).resolve()))
+    check_backpressure_progress(str(Path(sys.argv[1]).resolve()))

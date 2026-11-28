@@ -26,6 +26,8 @@ struct camera_worker;
 struct pollfd;
 /* 主进程的 IPC 代理，仅由网络主线程调用。 */
 struct camera_worker *camera_worker_create(const char *device);
+/* TCP 仍持有上一张 JPEG 时暂停新相机任务，IPC/超时/进程回收仍继续。 */
+void camera_worker_set_output_pending(struct camera_worker *worker, int pending);
 /* 接入主循环 poll；service 推进部分收发、超时、重启和 waitpid。 */
 /* descriptors[0] 读结果，descriptors[1] 写任务，分别监听两根管道。 */
 void camera_worker_pollfds(const struct camera_worker *worker, struct pollfd *descriptors);

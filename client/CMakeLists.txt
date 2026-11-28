@@ -10,6 +10,10 @@ qt_add_executable(VehiclePanel
     main.cpp
     mainwindow.cpp
     mainwindow.h
+    device_connection.cpp
+    device_connection.h
+    protocol_parser.cpp
+    protocol_parser.h
     mainwindow.ui
 )
 

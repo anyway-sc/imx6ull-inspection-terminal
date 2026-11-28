@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "device_connection.h"
 
 #include <QBuffer>
 #include <QButtonGroup>
@@ -15,14 +16,12 @@
 #include <QStandardPaths>
 #include <QStackedWidget>
 #include <QString>
-#include <QTcpSocket>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
 #include <limits>
 
-static constexpr quint32 maxJpegBytes = 4u * 1024u * 1024u;
 // 覆盖板端握手、10 秒任务与 5 秒发送期限；开始接收图片后单独限时。
 static constexpr int cameraTimeoutMs = 20000;
 static constexpr int cameraPayloadTimeoutMs = 8000;
@@ -33,43 +32,8 @@ static constexpr double accelCountsPerG = 2048.0;
 static constexpr double temperatureCountsPerCelsius = 326.8;
 static constexpr double temperatureReferenceCelsius = 25.0;
 
-/* 协议中的数字只接受 ASCII 十进制数字，不接受符号或多余空白。 */
-static bool parseUnsignedField(const QByteArray &field, quint32 *value)
-{
-    if (field.isEmpty())
-        return false;
-    for (char ch : field) {
-        if (ch < '0' || ch > '9')
-            return false;
-    }
-
-    bool ok = false;
-    const auto parsed = field.toUInt(&ok, 10);
-    if (!ok)
-        return false;
-
-    *value = parsed;
-    return true;
-}
-
-static bool parseSignedField(const QByteArray &field, qint32 *value)
-{
-    if (field.isEmpty())
-        return false;
-    const qsizetype firstDigit = field[0] == '-' ? 1 : 0;
-    if (firstDigit == field.size())
-        return false;
-    for (qsizetype i = firstDigit; i < field.size(); ++i) {
-        if (field[i] < '0' || field[i] > '9')
-            return false;
-    }
-    bool ok = false;
-    const int parsed = field.toInt(&ok, 10);
-    if (!ok)
-        return false;
-    *value = parsed;
-    return true;
-}
+using WireProtocol::parseUnsignedField;
+using WireProtocol::parseSignedField;
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
@@ -77,7 +41,7 @@ MainWindow::MainWindow(QWidget *parent)
     setWindowTitle("传感器与摄像头上位机");
     resize(900, 700);
 
-    socket = new QTcpSocket(this);
+    connection = new DeviceConnection(this);
     sensorTimer = new QTimer(this);
     sensorTimer->setObjectName("sensorTimer");
     sensorTimer->setSingleShot(true);
@@ -103,7 +67,6 @@ MainWindow::MainWindow(QWidget *parent)
     sentinelCountdownTimer = new QTimer(this);
     sentinelCountdownTimer->setTimerType(Qt::PreciseTimer);
     sentinelCountdownTimer->setInterval(100);
-    socket->setReadBufferSize(maxJpegBytes + 128);
 
     auto *central = new QWidget(this);
     setCentralWidget(central);
@@ -464,17 +427,25 @@ MainWindow::MainWindow(QWidget *parent)
         clearPhoto();
         replyLabel->setText("已结束本次等待");
         statusLabel->setText("正在断开……");
-        socket->disconnectFromHost();
+        connection->disconnectFromHost();
         updateButtons();
     });
 
-    connect(socket, &QTcpSocket::connected, this, [this]() {
+    connect(connection, &DeviceConnection::connected, this, [this]() {
         statusLabel->setText("TCP 已连接，可以发送命令");
         updateButtons();
     });
-    connect(socket, &QTcpSocket::readyRead,
-            this, &MainWindow::readSocketData);
-    connect(socket, &QTcpSocket::disconnected, this, [this]() {
+    connect(connection, &DeviceConnection::textReceived, this, &MainWindow::handleReply);
+    connect(connection, &DeviceConnection::jpegReceived, this, &MainWindow::handleJpeg);
+    connect(connection, &DeviceConnection::jpegStarted, this, [this](quint32, quint32) {
+        cameraTimer->start(cameraPayloadTimeoutMs);
+        updateButtons();
+    });
+    connect(connection, &DeviceConnection::protocolError, this, [this](ProtocolParser::Error error) {
+        replyLabel->setText(error == ProtocolParser::Error::LineTooLong
+            ? "回复超过协议长度限制，连接已关闭" : "图像回复头或长度无效，连接已关闭");
+    });
+    connect(connection, &DeviceConnection::disconnected, this, [this]() {
         stopAutoRefresh();
         resetPreview();
         finishSensorRequest();
@@ -486,7 +457,7 @@ MainWindow::MainWindow(QWidget *parent)
         replyLabel->setText("当前没有有效采样结果");
         updateButtons();
     });
-    connect(socket, &QTcpSocket::errorOccurred,
+    connect(connection, &DeviceConnection::errorOccurred,
             this, [this](QAbstractSocket::SocketError) {
         stopAutoRefresh();
         resetPreview();
@@ -495,7 +466,7 @@ MainWindow::MainWindow(QWidget *parent)
         resetReceiveState();
         clearSensorValues();
         clearPhoto();
-        statusLabel->setText(socket->errorString());
+        statusLabel->setText(connection->errorString());
         replyLabel->setText("通信失败，已结束等待");
         updateButtons();
     });
@@ -519,10 +490,10 @@ MainWindow::MainWindow(QWidget *parent)
         }
     });
     connect(cameraTimer, &QTimer::timeout, this, [this]() {
-        if (!waitingCameraReply && incomingJpegBytes == 0)
+        if (!waitingCameraReply && !connection->receivingJpeg())
             return;
         // 图像可能只到一半；关闭连接后才能重新建立明确的消息边界。
-        socket->abort();
+        connection->abort();
         replyLabel->setText("摄像头请求或图像接收超时，连接已关闭，请重新连接");
     });
 
@@ -539,8 +510,8 @@ MainWindow::~MainWindow()
     sr04StaleTimer->stop();
     sr501StaleTimer->stop();
     sentinelCountdownTimer->stop();
-    disconnect(socket, nullptr, this, nullptr);
-    socket->abort();
+    disconnect(connection, nullptr, this, nullptr);
+    connection->abort();
 }
 
 void MainWindow::switchPage(Page page)
@@ -563,7 +534,7 @@ void MainWindow::switchPage(Page page)
 
 void MainWindow::connectToServer()
 {
-    if (socket->state() != QAbstractSocket::UnconnectedState)
+    if (connection->state() != QAbstractSocket::UnconnectedState)
         return;
 
     stopAutoRefresh();
@@ -577,19 +548,19 @@ void MainWindow::connectToServer()
     statusLabel->setText("正在连接……");
 
     // 默认通过 USB/ADB 转发连接；Wi-Fi 直连时修改目标地址及上方显示。
-    socket->connectToHost("127.0.0.1", 19000);
+    connection->connectToHost("127.0.0.1", 19000);
     updateButtons();
 }
 
 void MainWindow::sendPing()
 {
-    if (socket->state() != QAbstractSocket::ConnectedState || waitingSensorReply ||
-        waitingCameraReply || incomingJpegBytes > 0 || previewActive || sentinelActive)
+    if (connection->state() != QAbstractSocket::ConnectedState || waitingSensorReply ||
+        waitingCameraReply || connection->receivingJpeg() || previewActive || sentinelActive)
         return;
 
     replyLabel->setText("等待 PONG……");
-    if (socket->write("PING\n", 5) != 5) {
-        socket->abort();
+    if (connection->write("PING\n", 5) != 5) {
+        connection->abort();
         replyLabel->setText("PING 提交失败，连接已关闭");
     }
 }
@@ -629,8 +600,8 @@ void MainWindow::requestSensor(SensorKind kind)
         return;
     const bool reverseSample = reverseActive && !previewStopRequested && kind == SensorKind::Sr04;
     const bool sentinelSample = sentinelActive && kind == SensorKind::Sr501;
-    if (socket->state() != QAbstractSocket::ConnectedState || waitingSensorReply ||
-        waitingCameraReply || incomingJpegBytes > 0 || (previewActive && !reverseSample && !sentinelSample) ||
+    if (connection->state() != QAbstractSocket::ConnectedState || waitingSensorReply ||
+        waitingCameraReply || connection->receivingJpeg() || (previewActive && !reverseSample && !sentinelSample) ||
         (refreshTimer->isActive() && refreshSensor != kind))
         return;
 
@@ -655,18 +626,18 @@ void MainWindow::requestSensor(SensorKind kind)
     const QByteArray command = QByteArray("READ_") + sensorName(kind) + ' '
         + QByteArray::number(pendingRequestId) + '\n';
     // write 成功表示进入发送缓冲；收到匹配编号的回复才算请求完成。
-    if (socket->write(command) != command.size()) {
+    if (connection->write(command) != command.size()) {
         stopAutoRefresh();
         finishSensorRequest();
-        socket->abort();
+        connection->abort();
         replyLabel->setText("读取命令提交失败，连接已关闭");
     }
 }
 
 void MainWindow::capturePhoto()
 {
-    if (socket->state() != QAbstractSocket::ConnectedState || waitingSensorReply ||
-        waitingCameraReply || incomingJpegBytes > 0 || refreshTimer->isActive() || previewActive || sentinelActive)
+    if (connection->state() != QAbstractSocket::ConnectedState || waitingSensorReply ||
+        waitingCameraReply || connection->receivingJpeg() || refreshTimer->isActive() || previewActive || sentinelActive)
         return;
 
     sendCameraRequest(CameraRequest::Photo);
@@ -753,8 +724,8 @@ void MainWindow::toggleSentinelMonitoring()
         return;
     }
     if (pageStack->currentIndex() != static_cast<int>(Page::Sentinel) ||
-        socket->state() != QAbstractSocket::ConnectedState || waitingSensorReply ||
-        waitingCameraReply || incomingJpegBytes > 0 || previewActive || refreshTimer->isActive())
+        connection->state() != QAbstractSocket::ConnectedState || waitingSensorReply ||
+        waitingCameraReply || connection->receivingJpeg() || previewActive || refreshTimer->isActive())
         return;
     clearSr501Values();
     sentinelActive = true;
@@ -847,8 +818,8 @@ void MainWindow::updateSentinelCountdown()
 
 void MainWindow::startPreview(bool reverse, bool sentinel)
 {
-    if (socket->state() != QAbstractSocket::ConnectedState || waitingSensorReply ||
-        waitingCameraReply || incomingJpegBytes > 0 ||
+    if (connection->state() != QAbstractSocket::ConnectedState || waitingSensorReply ||
+        waitingCameraReply || connection->receivingJpeg() ||
         (refreshTimer->isActive() && !sentinel) || previewActive ||
         (sentinelActive && !sentinel))
         return;
@@ -910,8 +881,8 @@ void MainWindow::resetPreview()
 void MainWindow::sendCameraRequest(CameraRequest request)
 {
     if (request == CameraRequest::None ||
-        socket->state() != QAbstractSocket::ConnectedState || waitingSensorReply ||
-        waitingCameraReply || incomingJpegBytes > 0)
+        connection->state() != QAbstractSocket::ConnectedState || waitingSensorReply ||
+        waitingCameraReply || connection->receivingJpeg())
         return;
 
     QByteArray name;
@@ -939,8 +910,8 @@ void MainWindow::sendCameraRequest(CameraRequest request)
 
     const QByteArray command = name + ' '
         + QByteArray::number(pendingCameraRequestId) + '\n';
-    if (socket->write(command) != command.size()) {
-        socket->abort();
+    if (connection->write(command) != command.size()) {
+        connection->abort();
         replyLabel->setText("摄像头命令提交失败，连接已关闭");
     }
 }
@@ -964,8 +935,8 @@ void MainWindow::toggleSensorRefresh(SensorKind kind)
         return;
     }
 
-    if (socket->state() != QAbstractSocket::ConnectedState || waitingSensorReply ||
-        waitingCameraReply || incomingJpegBytes > 0 || previewActive)
+    if (connection->state() != QAbstractSocket::ConnectedState || waitingSensorReply ||
+        waitingCameraReply || connection->receivingJpeg() || previewActive)
         return;
 
     refreshSensor = kind;
@@ -979,40 +950,6 @@ void MainWindow::stopAutoRefresh()
     refreshTimer->stop();
     // 只停止未来的读取；已发出的请求继续由原来的超时/回复逻辑处理。
     updateButtons();
-}
-
-void MainWindow::readSocketData()
-{
-    receiveBuffer.append(socket->readAll());
-
-    for (;;) {
-        if (incomingJpegBytes > 0) {
-            if (receiveBuffer.size() < incomingJpegBytes)
-                return;
-            const QByteArray jpeg = receiveBuffer.left(incomingJpegBytes);
-            receiveBuffer.remove(0, incomingJpegBytes);
-            const quint32 id = incomingJpegId;
-            incomingJpegBytes = 0;
-            incomingJpegId = 0;
-            handleJpeg(id, jpeg);
-            continue;
-        }
-
-        const auto pos = receiveBuffer.indexOf('\n');
-        if (pos > 127 || (pos < 0 && receiveBuffer.size() > 127)) {
-            socket->abort();
-            replyLabel->setText("回复超过协议长度限制，连接已关闭");
-            return;
-        }
-        if (pos < 0)
-            return;
-
-        const QByteArray line = receiveBuffer.left(pos);
-        receiveBuffer.remove(0, pos + 1);
-        handleReply(line);
-        if (socket->state() != QAbstractSocket::ConnectedState)
-            return;
-    }
 }
 
 void MainWindow::handleReply(const QByteArray &line)
@@ -1033,21 +970,6 @@ void MainWindow::handleReply(const QByteArray &line)
     }
 
     const auto fields = line.split(' ');
-    if (fields[0] == "JPEG") {
-        quint32 id = 0, size = 0;
-        if (fields.size() != 3 || !parseUnsignedField(fields[1], &id) || id == 0 ||
-            !parseUnsignedField(fields[2], &size) || size == 0 || size > maxJpegBytes) {
-            socket->abort();
-            replyLabel->setText("图像回复头或长度无效，连接已关闭");
-            return;
-        }
-        // 即使编号过期，也先按长度消费载荷，才能找到下一条消息。
-        incomingJpegId = id;
-        incomingJpegBytes = size;
-        cameraTimer->start(cameraPayloadTimeoutMs);
-        updateButtons();
-        return;
-    }
     if (fields[0] != "AP3216C" && fields[0] != "ICM20608" && fields[0] != "DHT11" && fields[0] != "SR04" &&
         fields[0] != "SR501" &&
         fields[0] != "ERR" && fields[0] != "OK") {
@@ -1261,7 +1183,7 @@ void MainWindow::failCameraRequest(const QString &message)
 {
     if (previewActive) {
         // 断开连接也通知服务释放流，避免错误后仍占用摄像头。
-        socket->abort();
+        connection->abort();
     } else {
         finishCameraRequest();
         clearPhoto();
@@ -1296,9 +1218,7 @@ void MainWindow::finishCameraRequest()
 
 void MainWindow::resetReceiveState()
 {
-    receiveBuffer.clear();
-    incomingJpegId = 0;
-    incomingJpegBytes = 0;
+    connection->resetReceiveState();
 }
 
 void MainWindow::clearPhoto()
@@ -1461,9 +1381,9 @@ void MainWindow::updateButtons()
         reversePageButton->setChecked(current == static_cast<int>(Page::Reverse));
         sentinelPageButton->setChecked(current == static_cast<int>(Page::Sentinel));
     }
-    const auto state = socket->state();
+    const auto state = connection->state();
     const bool canSend = state == QAbstractSocket::ConnectedState &&
-                         !waitingSensorReply && !waitingCameraReply && incomingJpegBytes == 0 &&
+                         !waitingSensorReply && !waitingCameraReply && !connection->receivingJpeg() &&
                          !previewActive && !sentinelActive;
     const bool refreshing = refreshTimer->isActive();
     connectButton->setEnabled(state == QAbstractSocket::UnconnectedState);

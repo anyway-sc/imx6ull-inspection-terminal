@@ -19,7 +19,7 @@ def main():
         parser.error("sysroot 缺少 ARM V4L2 头文件")
     args.work_dir.mkdir(parents=True, exist_ok=True)
     server = Path(__file__).resolve().parents[1] / "server"
-    sources = ("tcp_ping_server.c", "ap3216c.c", "icm20608.c", "dht11.c",
+    sources = ("tcp_ping_server.c", "tcp_output.c", "ap3216c.c", "icm20608.c", "dht11.c",
                "sr04.c", "sr501.c", "camera_capture.c", "sensor_sampler.c", "camera_worker.c",
                "camera_service.c", "ipc_protocol.c", "process_manager.c")
     for source in server.iterdir():

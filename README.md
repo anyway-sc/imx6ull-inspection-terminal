@@ -75,7 +75,9 @@ flowchart LR
 
 ### 通信与界面
 
-对外仍使用单条 TCP 连接：文本按 LF 分行，JPEG 按长度读取，请求编号匹配回复。Qt 使用 `QTcpSocket::readyRead` 和接收缓存处理分段或合并到达的数据，通过信号槽、`QTimer` 与状态变量协调采样、预览、跨页交接及倒计时。
+对外仍使用单条 TCP 连接：文本按 LF 分行，JPEG 按长度读取，请求编号匹配回复。板端通过有界回复队列保存发送偏移，主循环按 POLLOUT 分次发送，遇到 EAGAIN 返回主循环；每轮限制发送量并保留每条回复 5 秒总期限。图片字节未发送完时不插入后续消息。
+
+Qt 将通信、协议分帧与界面业务分开：`DeviceConnection` 管理 QTcpSocket，`ProtocolParser` 处理文本行和完整 JPEG，`MainWindow` 通过信号槽与 QTimer 协调显示、预览、跨页交接及倒计时。
 
 预览按请求逐帧获取，完整显示后再安排下一次请求。慢客户端仍可能推迟后续回复，后台传感器采样继续进行；当前没有实测帧率或延迟承诺。协议与错误处理见 [protocol.md](docs/protocol.md)。
 
@@ -94,6 +96,9 @@ docs/         架构、硬件、协议、构建部署及验证记录
 | 关键文件 | 职责 |
 | --- | --- |
 | [`server/tcp_ping_server.c`](server/tcp_ping_server.c) | TCP 主循环、命令解析、统一发送和信号通知处理 |
+| [`server/tcp_output.c`](server/tcp_output.c) | 有界发送队列、短写续传、每轮发送预算、JPEG 归属与总期限 |
+| [`client/device_connection.cpp`](client/device_connection.cpp) | TCP 连接及消息派发 |
+| [`client/protocol_parser.cpp`](client/protocol_parser.cpp) | 文本/JPEG 分帧、部分接收缓存和协议长度校验 |
 | [`server/sensor_sampler.c`](server/sensor_sampler.c) | 五路采样、缓存时效、线程创建失败回滚与退出回收 |
 | [`server/camera_worker.c`](server/camera_worker.c) | 主线程内相机代理、任务排队、IPC 收发、完整图像校验和恢复状态 |
 | [`server/process_manager.c`](server/process_manager.c) | 管道创建、`posix_spawn`、FD 映射与关闭、子进程停止和回收 |
@@ -131,7 +136,7 @@ cmake --build build-server --parallel 2
 ctest --test-dir build-server --output-on-failure
 ```
 
-Linux 此配置包含八项非 Qt CTest，检查采样同步、网络分帧、进程隔离、管道错误与资源回收；模拟网络检查要求本机 9000 端口空闲。Windows Qt 构建、十一项 CTest 和额外检查见 [构建说明](docs/build.md) 与 [测试说明](tests/README.md)。主机产物不能直接上传到 ARM 板。
+Linux 此配置包含九项非 Qt CTest，检查发送队列、采样同步、网络分帧、进程隔离、管道错误与资源回收；模拟网络检查要求本机 9000 端口空闲。Windows Qt 构建、十三项 CTest 和额外检查见 [构建说明](docs/build.md) 与 [测试说明](tests/README.md)。主机产物不能直接上传到 ARM 板。
 
 ### Qt 连接与板端启动
 
@@ -152,7 +157,8 @@ SysV 包装入口依赖板端现有的 `start-usb-adb.sh`，该脚本未纳入�
 
 | 范围 | 已有证据与待办 |
 | --- | --- |
-| 当前管道版主机回归 | 源码基线 `c72e1e2` 的 Windows 11/11、Linux 8/8 CTest 通过，见 [Actions 记录](https://github.com/anyway-sc/imx6ull-inspection-terminal/actions/runs/44514391758) |
+| 本轮框架优化本机回归 | Windows 13/13、Linux 9/9 CTest 通过，见 [验证记录](docs/validation.md)；本轮尚未执行 ARM 正式链接或板端实测 |
+| 此前管道版主机回归 | 历史源码基线 `c72e1e2` 的 Windows 11/11、Linux 8/8 CTest 通过，见 [Actions 记录](https://github.com/anyway-sc/imx6ull-inspection-terminal/actions/runs/44514391758) |
 | 当前管道版 ARM 静态检查 | 十二个正式 C 文件的 ARM 目标语法与 Clang core/unix 分析通过；没有执行正式 ARM 链接 |
 | 当前管道版实机验收 | 匹配工具链链接、五路设备与相机、故障恢复、父子进程资源和场景联动仍需重新验收 |
 | 此前多线程版实机 | 已完成 ARM 构建、采集、拍照预览、十次取图重连、队列满回复与 SIGTERM 退出；这些结果仅属于旧版 |

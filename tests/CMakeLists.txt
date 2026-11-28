@@ -2,7 +2,9 @@ set(CLIENT "${PROJECT_SOURCE_DIR}/client")
 set(SERVER "${PROJECT_SOURCE_DIR}/server")
 
 if(VEHICLE_BUILD_QT_TESTS)
-add_library(VehiclePanelWindow STATIC "${CLIENT}/mainwindow.cpp" "${CLIENT}/mainwindow.h")
+add_library(VehiclePanelWindow STATIC "${CLIENT}/mainwindow.cpp" "${CLIENT}/mainwindow.h"
+    "${CLIENT}/device_connection.cpp" "${CLIENT}/device_connection.h"
+    "${CLIENT}/protocol_parser.cpp" "${CLIENT}/protocol_parser.h")
 target_include_directories(VehiclePanelWindow PUBLIC "${CLIENT}")
 target_link_libraries(VehiclePanelWindow PUBLIC Qt::Core Qt::Widgets Qt::Network)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -22,7 +24,16 @@ add_window_check(Dht11Check dht11_check.cpp)
 add_window_check(ImuCheck imu_check.cpp)
 add_window_check(PageCheck page_check.cpp)
 add_window_check(PreviewCheck preview_check.cpp)
+qt_add_executable(ProtocolParserCheck protocol_parser_check.cpp)
+target_link_libraries(ProtocolParserCheck PRIVATE VehiclePanelWindow)
+add_test(NAME ProtocolParserCheck COMMAND ProtocolParserCheck)
+set_tests_properties(ProtocolParserCheck PROPERTIES TIMEOUT 15)
 endif()
+
+add_executable(TcpOutputCheck tcp_output_check.c "${SERVER}/tcp_output.c")
+target_include_directories(TcpOutputCheck PRIVATE "${SERVER}")
+target_compile_options(TcpOutputCheck PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME TcpOutputCheck COMMAND TcpOutputCheck)
 
 foreach(sensor sr501 sr04)
     add_executable(${sensor}ReadCheck ${sensor}_read_check.c "${SERVER}/${sensor}.c")
@@ -55,6 +66,7 @@ set_tests_properties(ServerThreadCheck PROPERTIES TIMEOUT 30)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     add_executable(MockTcpServer "${SERVER}/tcp_ping_server.c"
+        "${SERVER}/tcp_output.c"
         "${SERVER}/sensor_sampler.c" "${SERVER}/camera_worker.c"
         "${SERVER}/ipc_protocol.c" "${SERVER}/process_manager.c" fake_devices.c)
     target_include_directories(MockTcpServer PRIVATE "${SERVER}")

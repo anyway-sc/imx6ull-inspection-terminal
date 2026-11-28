@@ -1,5 +1,6 @@
 add_executable(tcp_ping_server
     tcp_ping_server.c
+    tcp_output.c
     ap3216c.c
     icm20608.c
     dht11.c
