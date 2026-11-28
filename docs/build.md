@@ -18,7 +18,7 @@ ctest --test-dir build --output-on-failure --parallel 2
 默认目标为 `127.0.0.1:19000`，用于 ADB 转发。Wi-Fi 直连时在 `client/mainwindow.cpp` 中同时修改：
 
 1. 构造函数的 `targetLabel` 地址显示。
-2. `MainWindow::connectToServer()` 中的主机地址和端口，例如 `socket->connectToHost("192.168.1.100", 9000);`，示例 IP 应替换为当前开发板地址。
+2. `MainWindow::connectToServer()` 中的主机地址和端口，例如 `connection->connectToHost("192.168.1.100", 9000);`，示例 IP 应替换为当前开发板地址。
 
 ## Linux / ARM 用户态服务
 
@@ -54,7 +54,7 @@ cmake --build build-server
 ctest --test-dir build-server --output-on-failure
 ```
 
-此时 Qt 测试默认关闭，运行四项纯 C 检查、采集线程检查、Linux 网络模拟检查、多进程故障检查和管道专项检查，共 8 项；均不访问板端设备。网络模拟检查要求本机 9000 端口空闲。
+此时 Qt 测试默认关闭，运行四项设备逻辑检查、发送队列检查、采集线程检查、Linux 网络模拟检查、多进程故障检查和管道专项检查，共 9 项；均不访问板端设备。网络模拟检查要求本机 9000 端口空闲。
 
 ## 外置内核模块
 

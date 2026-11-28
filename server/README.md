@@ -19,7 +19,9 @@ file server/tcp_ping_server server/camera_service
 
 `ap3216c.c`、`icm20608.c`、`dht11.c`、`sr04.c`、`sr501.c` 是用户态接口适配层；`camera_capture.c` 负责 V4L2 缓冲与 JPEG 生命周期。
 
-新增 `sensor_sampler.c` 为五个设备各创建一个周期采集线程，用互斥锁保护完整快照、错误及采样时间；`READ_*` 返回最新有效快照，未就绪、最新读取失败或过期时返回原格式的 `ERR`。DHT11 每次读取结束后等待 3 秒，SR04/SR501 等待 500 ms，AP/ICM 等待 1 秒。
+`sensor_sampler.c` 为五个设备各创建一个周期采集线程，用互斥锁保护完整快照、错误及采样时间；`READ_*` 返回最新有效快照，未就绪、最新读取失败或过期时返回原格式的 `ERR`。DHT11 每次读取结束后等待 3 秒，SR04/SR501 等待 500 ms，AP/ICM 等待 1 秒。
+
+`tcp_output.c` 保存最多 32 条待发回复及各自偏移，最多保留一张 JPEG。主循环通过 POLLOUT 分次发送，每轮最多 64 KiB 或 16 次发送调用，遇到 EAGAIN 立即返回。发送期间继续处理网络输入、相机 IPC 和退出事件；每条回复从入队起最多 5 秒，队列满或超时关闭连接。图片头和载荷组成一个队列元素，后续文本不会插入图片内部。
 
 `camera_worker.c` 是主线程内的 IPC 代理，最多保留 4 项待执行任务、1 项在途任务和 1 项完整回复。`process_manager.c` 用两根非阻塞匿名管道连接由 posix_spawn 创建的 `camera_service`：FD 3 读任务，FD 4 写结果。相机子进程独占 V4L2；主线程完整接收 JPEG 后统一发送，慢客户端超过单条回复 5 秒期限后断开。两端处理 EOF/EPIPE，忽略 SIGPIPE；相机故障触发有限重启，传感器与 TCP 继续服务。
 

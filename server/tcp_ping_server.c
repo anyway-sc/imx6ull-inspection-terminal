@@ -2,6 +2,7 @@
 #include "camera_worker.h"
 #include "process_manager.h"
 #include "sensor_sampler.h"
+#include "tcp_output.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -21,7 +22,6 @@
 
 #define SERVER_PORT 9000
 #define LINE_CAPACITY 128
-#define SEND_TIMEOUT_MS 5000
 
 static volatile sig_atomic_t stop_requested;
 static volatile sig_atomic_t signal_pipe = -1;
@@ -71,70 +71,31 @@ static int64_t monotonic_ms(void)
     return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
-/* 只有网络主线程调用 send；每条完整回复共用一个发送期限。 */
-static int send_all(int fd, const void *data, size_t length, int64_t deadline)
+/* 唯一的 socket 写入口，由主循环 POLLOUT 驱动，不在这里等待。 */
+static ptrdiff_t write_socket(void *context, const void *data, size_t length)
 {
-    const char *bytes = data;
-    size_t sent = 0;
-    while (sent < length) {
-        if (stop_requested) {
-            errno = ECANCELED;
-            return -1;
-        }
-        const int64_t now = monotonic_ms();
-        if (now < 0)
-            return -1;
-        if (now >= deadline) {
-            errno = ETIMEDOUT;
-            return -1;
-        }
-        const ssize_t n = send(fd, bytes + sent, length - sent, MSG_NOSIGNAL);
-        if (n > 0) {
-            sent += (size_t)n;
-            continue;
-        }
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            struct pollfd descriptor = {fd, POLLOUT, 0};
-            /* 最多 100ms 重新检查停止标志，慢客户端不会无限占用服务。 */
-            const int remaining = deadline - now > 100 ? 100 : (int)(deadline - now);
-            const int result = poll(&descriptor, 1, remaining);
-            if (result < 0 && errno != EINTR)
-                return -1;
-            if (result > 0 && (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL))) {
-                errno = EPIPE;
-                return -1;
-            }
-            continue;
-        }
-        if (n == 0)
-            errno = EPIPE;
-        return -1;
-    }
-    return 0;
+    const int fd = *(const int *)context;
+    return (ptrdiff_t)send(fd, data, length, MSG_NOSIGNAL);
 }
 
-static int send_text(int fd, const char *text, size_t length)
+static int queue_text(struct tcp_output *output, const char *text, size_t length)
 {
     const int64_t now = monotonic_ms();
-    return now < 0 ? -1 : send_all(fd, text, length, now + SEND_TIMEOUT_MS);
+    return now < 0 ? -1 : tcp_output_enqueue_text(output, text, length, now);
 }
 
-static int send_camera_reply(int fd, const struct camera_reply *reply)
+static int queue_camera_reply(struct tcp_output *output, struct camera_reply *reply)
 {
+    const int64_t now = monotonic_ms();
+    if (now < 0) return -1;
+    if (reply->image.data != NULL)
+        return tcp_output_enqueue_jpeg(output, reply->id, &reply->image, now);
     char header[128];
-    const int jpeg = reply->image.data != NULL;
-    const int length = jpeg
-        ? snprintf(header, sizeof(header), "JPEG %u %zu\n", reply->id, reply->image.size)
-        : snprintf(header, sizeof(header), "%s %u %s\n", reply->status, reply->id, reply->detail);
+    const int length = snprintf(header, sizeof(header), "%s %u %s\n",
+                                reply->status, reply->id, reply->detail);
     if (length < 0 || (size_t)length >= sizeof(header))
         return -1;
-    const int64_t now = monotonic_ms();
-    if (now < 0 || send_all(fd, header, (size_t)length, now + SEND_TIMEOUT_MS) < 0)
-        return -1;
-    /* 头部与载荷连续发送，期间不发送任何传感器文本。 */
-    return jpeg ? send_all(fd, reply->image.data, reply->image.size, now + SEND_TIMEOUT_MS) : 0;
+    return tcp_output_enqueue_text(output, header, (size_t)length, now);
 }
 
 static int parse_request_id(const char *text, size_t length, unsigned int *id)
@@ -160,7 +121,7 @@ static const char *const sensor_names[SENSOR_COUNT] = {
     "AP3216C", "ICM20608", "DHT11", "SR04", "SR501"
 };
 
-static int send_sensor_reply(int fd, struct sensor_sampler *sampler,
+static int queue_sensor_reply(struct tcp_output *output, struct sensor_sampler *sampler,
                              enum sensor_kind kind, unsigned int id)
 {
     struct sensor_snapshot snapshot;
@@ -198,14 +159,14 @@ static int send_sensor_reply(int fd, struct sensor_sampler *sampler,
     }
     if (length < 0 || (size_t)length >= sizeof(reply))
         return -1;
-    return send_text(fd, reply, (size_t)length);
+    return queue_text(output, reply, (size_t)length);
 }
 
-static int handle_command(int fd, const char *line, size_t length,
+static int handle_command(struct tcp_output *output, const char *line, size_t length,
                            struct sensor_sampler *sampler, struct camera_worker *camera)
 {
     if (length == 4 && memcmp(line, "PING", 4) == 0)
-        return send_text(fd, "PONG\n", 5);
+        return queue_text(output, "PONG\n", 5);
 
     static const char *const sensor_commands[SENSOR_COUNT] = {
         "READ_AP3216C ", "READ_ICM20608 ", "READ_DHT11 ", "READ_SR04 ", "READ_SR501 "
@@ -215,8 +176,8 @@ static int handle_command(int fd, const char *line, size_t length,
         if (length >= prefix && memcmp(line, sensor_commands[i], prefix) == 0) {
             unsigned int id;
             if (parse_request_id(line + prefix, length - prefix, &id) < 0)
-                return send_text(fd, "ERR BAD_REQUEST\n", 16);
-            return send_sensor_reply(fd, sampler, (enum sensor_kind)i, id);
+                return queue_text(output, "ERR BAD_REQUEST\n", 16);
+            return queue_sensor_reply(output, sampler, (enum sensor_kind)i, id);
         }
     }
     static const char *const camera_commands[] = {
@@ -228,37 +189,48 @@ static int handle_command(int fd, const char *line, size_t length,
             struct camera_request request;
             request.kind = (enum camera_request_kind)i;
             if (parse_request_id(line + prefix, length - prefix, &request.id) < 0)
-                return send_text(fd, "ERR BAD_REQUEST\n", 16);
+                return queue_text(output, "ERR BAD_REQUEST\n", 16);
             if (camera_worker_submit(camera, request) == 0)
                 return 0;
-            const struct camera_reply reply = {request.id, "ERR",
+            struct camera_reply reply = {request.id, "ERR",
                 errno == EAGAIN ? "CAMERA_BUSY" : "CAMERA_START", {0}};
-            return send_camera_reply(fd, &reply);
+            return queue_camera_reply(output, &reply);
         }
     }
-    return send_text(fd, "ERR UNKNOWN_COMMAND\n", 20);
+    return queue_text(output, "ERR UNKNOWN_COMMAND\n", 20);
 }
 
 static void handle_client(int fd, const char *device, struct sensor_sampler *sampler,
                            int events[2])
 {
+    struct tcp_output output;
+    tcp_output_init(&output);
     struct camera_worker *camera = camera_worker_create(device);
     if (camera == NULL)
         perror("camera_worker_create");
     char line[LINE_CAPACITY];
     size_t used = 0;
     while (!stop_requested) {
+        camera_worker_set_output_pending(camera, tcp_output_has_jpeg(&output));
         camera_worker_service(camera, 0, 0);
         struct camera_reply reply;
-        while (camera_worker_take(camera, &reply) == 1) {
-            const int result = send_camera_reply(fd, &reply);
+        if (!tcp_output_has_jpeg(&output) && tcp_output_has_room(&output) &&
+            camera_worker_take(camera, &reply) == 1) {
+            const int result = queue_camera_reply(&output, &reply);
             camera_reply_release(&reply);
             if (result < 0)
                 goto cleanup;
         }
-        struct pollfd descriptors[4] = {{fd, POLLIN, 0}, {events[0], POLLIN, 0}};
+        camera_worker_set_output_pending(camera, tcp_output_has_jpeg(&output));
+        const int64_t now = monotonic_ms();
+        if (now < 0) break;
+        const int timeout = tcp_output_poll_timeout(&output, now, 100);
+        if (timeout < 0) break;
+        struct pollfd descriptors[4] = {{fd,
+            POLLIN | (tcp_output_has_pending(&output) ? POLLOUT : 0), 0},
+            {events[0], POLLIN, 0}};
         camera_worker_pollfds(camera, &descriptors[2]);
-        const int result = poll(descriptors, 4, 100);
+        const int result = poll(descriptors, 4, timeout);
         if (result < 0) {
             if (errno == EINTR)
                 continue;
@@ -279,7 +251,7 @@ static void handle_client(int fd, const char *device, struct sensor_sampler *sam
             for (ssize_t i = 0; i < n; ++i) {
                 if (buffer[i] == '\n') {
                     line[used] = '\0';
-                    if (handle_command(fd, line, used, sampler, camera) < 0)
+                    if (handle_command(&output, line, used, sampler, camera) < 0)
                         goto cleanup;
                     used = 0;
                 } else {
@@ -291,9 +263,15 @@ static void handle_client(int fd, const char *device, struct sensor_sampler *sam
         }
         if (descriptors[0].revents & (POLLERR | POLLNVAL))
             break;
+        if (descriptors[0].revents & POLLOUT) {
+            const int64_t send_time = monotonic_ms();
+            if (send_time < 0 || tcp_output_flush(&output, write_socket, &fd, send_time) < 0)
+                break;
+        }
     }
 cleanup:
     shutdown(fd, SHUT_RDWR);
+    tcp_output_destroy(&output);
     if (stop_requested)
         sensor_sampler_request_stop(sampler);
     /* 子进程从未继承客户端 socket；回收后才接受下一连接。 */

@@ -18,6 +18,7 @@
 
 /* 仅网络主线程调用；不再创建相机线程，队列无需跨线程加锁。 */
 struct camera_worker {
+    int output_pending;
     struct managed_process process;
     char *device, *program;
     uint32_t session, generation;
@@ -122,6 +123,11 @@ int camera_worker_submit(struct camera_worker *worker, struct camera_request req
     return 0;
 }
 
+void camera_worker_set_output_pending(struct camera_worker *worker, int pending)
+{
+    if (worker != NULL) worker->output_pending = pending != 0;
+}
+
 void camera_worker_pollfds(const struct camera_worker *worker, struct pollfd *descriptors)
 {
     descriptors[0] = (struct pollfd){worker == NULL ? -1 : worker->process.response_fd, POLLIN, 0};
@@ -221,7 +227,8 @@ void camera_worker_service(struct camera_worker *worker, short read_events, shor
             start_worker(worker);
         return;
     }
-    if (worker->ready && !worker->active && !worker->reply_ready && worker->job_count > 0) {
+    if (worker->ready && !worker->output_pending && !worker->active &&
+        !worker->reply_ready && worker->job_count > 0) {
         worker->current = worker->jobs[worker->job_head];
         worker->job_head = (worker->job_head + 1) % CAMERA_JOB_CAPACITY;
         --worker->job_count;
