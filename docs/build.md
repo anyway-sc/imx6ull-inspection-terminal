@@ -15,7 +15,7 @@ ctest --test-dir build --output-on-failure --parallel 2
 
 使用上述单配置构建时，客户端为 `build/VehiclePanel.exe`。只编译应用时添加 `-DBUILD_TESTING=OFF`。Qt Creator 可直接打开根目录或 `client/CMakeLists.txt`。
 
-默认目标为 `127.0.0.1:19000`，用于 ADB 转发。Wi-Fi 直连时在 `client/mainwindow.cpp` 中同时修改：
+默认目标为 `127.0.0.1:19000`，用于 ADB 转发。Wi-Fi 直连时在 `client/ui/mainwindow.cpp` 中同时修改：
 
 1. 构造函数的 `targetLabel` 地址显示。
 2. `MainWindow::connectToServer()` 中的主机地址和端口，例如 `connection->connectToHost("192.168.1.100", 9000);`，示例 IP 应替换为当前开发板地址。

@@ -19,17 +19,17 @@ flowchart LR
 
 | 文件 | 职责 |
 | --- | --- |
-| `tcp_ping_server.c` | 程序启动、监听/接受连接、信号唤醒、统一 poll 调度和退出 |
-| `client_session.c` | 单个连接的输入/输出状态、相机代理、事件处理和资源释放 |
-| `command_protocol.c` | 不依赖设备的命令行分帧、命令识别和请求编号校验 |
-| `command_dispatch.c` | 命令到传感器/相机的显式映射、缓存读取、任务提交及回复排队 |
-| `tcp_output.c` | 有界回复队列、JPEG 所有权、发送偏移、每轮预算与总期限 |
-| `sensor_sampler.c` | 五个采集线程、完整快照、时效与失败检查、采样停止及 join |
-| `camera_worker.c` | 主进程 IPC 代理：任务排队、部分收发、完整图像校验、超时与重启策略 |
-| `process_manager.c` | 两次 pipe2、posix_spawn、端点映射与关闭、waitpid、停止超时升级 |
-| `ipc_protocol.c` | 固定 40 字节大端消息头的编解码 |
-| `camera_service.c` | 子进程入口，串行执行 START / FRAME / STOP / CAPTURE |
-| `camera_capture.c` | 子进程独占 V4L2、四块 MMAP、JPEG 复制及设备释放 |
+| `server/app/tcp_ping_server.c` | 程序启动、监听/接受连接、信号唤醒、统一 poll 调度和退出 |
+| `server/network/client_session.c` | 单个连接的输入/输出状态、相机代理、事件处理和资源释放 |
+| `server/protocol/command_protocol.c` | 不依赖设备的命令行分帧、命令识别和请求编号校验 |
+| `server/business/command_dispatch.c` | 命令到传感器/相机的显式映射、缓存读取、任务提交及回复排队 |
+| `server/network/tcp_output.c` | 有界回复队列、JPEG 所有权、发送偏移、每轮预算与总期限 |
+| `server/peripherals/sensors/sensor_sampler.c` | 五个采集线程、完整快照、时效与失败检查、采样停止及 join |
+| `server/peripherals/camera/camera_worker.c` | 主进程 IPC 代理：任务排队、部分收发、完整图像校验、超时与重启策略 |
+| `server/ipc/process_manager.c` | 两次 pipe2、posix_spawn、端点映射与关闭、waitpid、停止超时升级 |
+| `server/ipc/ipc_protocol.c` | 固定 40 字节大端消息头的编解码 |
+| `server/peripherals/camera/camera_service.c` | 子进程入口，串行执行 START / FRAME / STOP / CAPTURE |
+| `server/peripherals/camera/camera_capture.c` | 子进程独占 V4L2、四块 MMAP、JPEG 复制及设备释放 |
 
 ## 服务端模块协作
 
@@ -76,7 +76,7 @@ READ 返回最新有效缓存。首次未就绪、最新读取失败、缓存过
 
 每张 JPEG 上限 4 MiB。子进程持有一份采集结果，父进程持有一份正在接收或发送的结果，两进程合计最多两份独立 JPEG，即 8 MiB；不包含四块 V4L2 MMAP、内核管道与 TCP 缓冲、线程栈及其他对象。子进程发送后释放自己的结果，父进程完整接收后持有独立内存，并在 TCP 发送完成、失败或断线时释放。
 
-TCP 协议保持兼容：文本按行、JPEG 按长度、请求编号匹配。`tcp_output.c` 保存待发回复及偏移，只有队列非空时才监听 TCP `POLLOUT`。每轮最多写入 64 KiB 或调用 16 次 `send`，遇到 EAGAIN 立即返回主循环；网络输入、相机 IPC、进程回收和退出通知继续处理，不再进入单次回复内部的等待循环。
+TCP 协议保持兼容：文本按行、JPEG 按长度、请求编号匹配。`server/network/tcp_output.c` 保存待发回复及偏移，只有队列非空时才监听 TCP `POLLOUT`。每轮最多写入 64 KiB 或调用 16 次 `send`，遇到 EAGAIN 立即返回主循环；网络输入、相机 IPC、进程回收和退出通知继续处理，不再进入单次回复内部的等待循环。
 
 发送队列最多 32 条回复，合计保留的数据不超过 4 MiB 加 32×256 字节，最多包含一张 JPEG。队列满时关闭连接，避免慢客户端或请求洪泛造成无界内存增长。JPEG 成功入队后由发送队列负责释放；发送完、失败或断线时释放一次。TCP 持有图片期间，`camera_worker` 暂停派发下一相机任务，但仍处理 IPC、超时和进程退出，保持图像内存上限。
 

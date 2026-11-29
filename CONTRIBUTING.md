@@ -45,7 +45,7 @@ git switch -c fix/sr04-retry
 ```sh
 git status
 git diff
-git add server/sr04.c
+git add server/peripherals/sensors/devices/sr04.c
 git diff --staged
 git diff --cached --check
 git commit -m "fix(server): 修复距离读取失败后的状态处理"

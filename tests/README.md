@@ -1,5 +1,7 @@
 # 本机检查
 
+目录说明见 [项目目录与文件归属](../docs/directory-layout.md)。
+
 从仓库根目录按 [构建说明](../docs/build.md) 配置、编译，再运行 `ctest --test-dir build --output-on-failure --parallel 2`。
 
 | CTest 目标 | 范围 |
@@ -26,8 +28,8 @@ Qt 使用 `QT_QPA_PLATFORM=offscreen`，测试不会连接真实开发板。生�
 启动脚本检查需要 Python 3.10 以上、Git for Windows 的 Bash/awk 等工具；本机已用 Git 安装在 `D:/Git` 的环境验证：
 
 ```powershell
-python tests/startup_check.py
-python tests/sysv_startup_check.py
+python tests/tools/startup_check.py
+python tests/tools/sysv_startup_check.py
 ```
 
 这两项使用临时 sysfs、测试命令及受管测试进程。SysV 检查包含专门针对 MSYS `/proc` 行为的适配，只在 Windows Git/MSYS 环境运行；不把它当作 Linux 实机验证。
@@ -37,7 +39,7 @@ python tests/sysv_startup_check.py
 Windows 可使用 MinGW 直接运行真实线程代码及模拟设备，无需 Qt 或开发板：
 
 ```powershell
-python tests/check_server_threads.py --cc C:/Qt/Tools/mingw1310_64/bin/gcc.exe
+python tests/tools/check_server_threads.py --cc C:/Qt/Tools/mingw1310_64/bin/gcc.exe
 ```
 
 Linux 主机可使用 CMake 构建服务及全部非 Qt 测试：
@@ -46,7 +48,7 @@ Linux 主机可使用 CMake 构建服务及全部非 Qt 测试：
 cmake -S . -B build-server -DVEHICLE_BUILD_CLIENT=OFF -DBUILD_TESTING=ON
 cmake --build build-server --parallel 2
 ctest --test-dir build-server --output-on-failure
-python3 tests/check_server_threads.py --cc cc --sanitize
+python3 tests/tools/check_server_threads.py --cc cc --sanitize
 ```
 
 线程检查通过链接器包装逐个注入 `pthread_create` 失败；管道检查包装 `pipe2` 注入第一/第二次创建失败，没有给正式服务加入测试开关。网络与进程检查使用 `MockTcpServer`、`MockCameraService`、本机 9000 端口和 `/proc`，要求该端口空闲；不链接真实设备读取模块。进程检查同时验证相机只继承任务读端和结果写端，以及子进程仍存活但单独关闭一个端点时的检测与回收。Windows 运行 14 项 CTest，Linux 不构建 Qt 时运行 10 项。`--sanitize` 需要支持 ASan/UBSan 的 Linux 编译器和运行库。
@@ -54,7 +56,7 @@ python3 tests/check_server_threads.py --cc cc --sanitize
 可选的十六文件 ARM 静态检查：
 
 ```powershell
-python tests/check_server_arm.py --sysroot C:/path/to/arm-sysroot --work-dir arm-check --clang-tidy C:/path/to/clang-tidy.exe
+python tests/tools/check_server_arm.py --sysroot C:/path/to/arm-sysroot --work-dir arm-check --clang-tidy C:/path/to/clang-tidy.exe
 ```
 
 sysroot 需包含目标平台的 `usr/include/linux/videodev2.h`。此步骤检查 ARM 语法和 Clang core/unix 分析规则，不执行 GCC 交叉链接。
