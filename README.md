@@ -1,5 +1,7 @@
 # 基于 i.MX6ULL 与 Qt 的厂区巡检辅助监测终端
 
+目录说明见 [项目目录与文件归属](docs/directory-layout.md)。
+
 面向厂区室内低速巡检设备的辅助观察与停靠监测，基于正点原子 ALPHA V2.8 开发板，实现五类传感器采集、图像传输及 Windows Qt 工作站显示。巡检时通过局域网查看环境、姿态原始数据、距离和画面；停靠时由活动信号触发预览，连续有效低电平至少 10 秒后关闭画面并继续监测。
 
 **当前架构：网络与采集主进程 + 独立相机子进程 + 双匿名管道 IPC。** 主进程保留网络主线程和五个采集线程，相机子进程按客户端连接创建与回收。当前是监测交互原型，尚未在实际厂区部署，不承担运动控制或安全制动。
@@ -95,19 +97,19 @@ docs/         架构、硬件、协议、构建部署及验证记录
 
 | 关键文件 | 职责 |
 | --- | --- |
-| [`server/tcp_ping_server.c`](server/tcp_ping_server.c) | 程序入口、监听连接、统一事件调度与信号退出 |
-| [`server/client_session.c`](server/client_session.c) | 单连接的输入/输出状态、TCP/IPC 事件和资源回收 |
-| [`server/command_protocol.c`](server/command_protocol.c) | 文本流分帧、命令识别与编号校验 |
-| [`server/command_dispatch.c`](server/command_dispatch.c) | 设备命令映射、快照读取、相机任务提交及回复排队 |
-| [`server/tcp_output.c`](server/tcp_output.c) | 有界发送队列、短写续传、每轮发送预算、JPEG 归属与总期限 |
-| [`client/device_connection.cpp`](client/device_connection.cpp) | TCP 连接及消息派发 |
-| [`client/protocol_parser.cpp`](client/protocol_parser.cpp) | 文本/JPEG 分帧、部分接收缓存和协议长度校验 |
-| [`server/sensor_sampler.c`](server/sensor_sampler.c) | 五路采样、缓存时效、线程创建失败回滚与退出回收 |
-| [`server/camera_worker.c`](server/camera_worker.c) | 主线程内相机代理、任务排队、IPC 收发、完整图像校验和恢复状态 |
-| [`server/process_manager.c`](server/process_manager.c) | 管道创建、`posix_spawn`、FD 映射与关闭、子进程停止和回收 |
-| [`server/ipc_protocol.c`](server/ipc_protocol.c) | 进程间消息头编解码 |
-| [`server/camera_service.c`](server/camera_service.c) | 相机子进程入口与串行任务执行 |
-| [`server/camera_capture.c`](server/camera_capture.c) | V4L2 初始化、MMAP、取帧及相机资源释放 |
+| [`server/app/tcp_ping_server.c`](server/app/tcp_ping_server.c) | 程序入口、监听连接、统一事件调度与信号退出 |
+| [`server/network/client_session.c`](server/network/client_session.c) | 单连接的输入/输出状态、TCP/IPC 事件和资源回收 |
+| [`server/protocol/command_protocol.c`](server/protocol/command_protocol.c) | 文本流分帧、命令识别与编号校验 |
+| [`server/business/command_dispatch.c`](server/business/command_dispatch.c) | 设备命令映射、快照读取、相机任务提交及回复排队 |
+| [`server/network/tcp_output.c`](server/network/tcp_output.c) | 有界发送队列、短写续传、每轮发送预算、JPEG 归属与总期限 |
+| [`client/network/device_connection.cpp`](client/network/device_connection.cpp) | TCP 连接及消息派发 |
+| [`client/protocol/protocol_parser.cpp`](client/protocol/protocol_parser.cpp) | 文本/JPEG 分帧、部分接收缓存和协议长度校验 |
+| [`server/peripherals/sensors/sensor_sampler.c`](server/peripherals/sensors/sensor_sampler.c) | 五路采样、缓存时效、线程创建失败回滚与退出回收 |
+| [`server/peripherals/camera/camera_worker.c`](server/peripherals/camera/camera_worker.c) | 主线程内相机代理、任务排队、IPC 收发、完整图像校验和恢复状态 |
+| [`server/ipc/process_manager.c`](server/ipc/process_manager.c) | 管道创建、`posix_spawn`、FD 映射与关闭、子进程停止和回收 |
+| [`server/ipc/ipc_protocol.c`](server/ipc/ipc_protocol.c) | 进程间消息头编解码 |
+| [`server/peripherals/camera/camera_service.c`](server/peripherals/camera/camera_service.c) | 相机子进程入口与串行任务执行 |
+| [`server/peripherals/camera/camera_capture.c`](server/peripherals/camera/camera_capture.c) | V4L2 初始化、MMAP、取帧及相机资源释放 |
 
 ## 构建与运行入口
 

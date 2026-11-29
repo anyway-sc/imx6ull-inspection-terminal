@@ -2,6 +2,13 @@
 
 按实际变更记录工程流程和项目版本；具体验证范围以对应文档为准。
 
+## 2026-11-29：按功能整理源码与测试目录
+
+- 服务端按 app、network、protocol、business、ipc、common 分组；外设统一放入 peripherals，再细分 camera、sensors 与各传感器读取接口。
+- Qt 按 app、ui、network、protocol、translations 分组，测试按 client、server、mocks、board、tools 分组，迁移 66 个文件。
+- 同步更新跨模块头文件引用、CMake、Makefile、测试程序路径、故障注入与工具定位；独立 ARM/线程检查和源码打包保留递归目录结构。
+- 增加目录说明，更新当前文档链接；CI 额外验证解包后的 Makefile 构建及独立线程检查工具，逐个检查三个 Shell 脚本语法。历史来源清单及历史验证记录保留原路径。
+
 ## 2026-11-29：服务端入口、连接、协议与业务分层
 
 - 从入口拆出 client_session，集中管理单个连接的输入半行、发送队列、相机代理及资源释放；入口集中负责启动、监听、信号及统一事件调度。

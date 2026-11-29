@@ -17,13 +17,13 @@ def main():
         parser.error('--name 只允许小写字母、数字和连字符')
     root = Path(__file__).resolve().parents[1]
     files = {}
-    for path in sorted((root / 'server').iterdir()):
-        if path.suffix in ('.c', '.h') or path.name == 'Makefile':
-            files[f'project/server/{path.name}'] = path.read_bytes()
+    for path in sorted((root / 'server').rglob('*')):
+        if path.is_file() and (path.suffix in ('.c', '.h') or path.name in ('Makefile', 'CMakeLists.txt', 'README.md')):
+            files['project/' + path.relative_to(root).as_posix()] = path.read_bytes()
     for source, target in (
         ('scripts/build-on-ubuntu.sh', 'build-on-ubuntu.sh'),
         ('scripts/start-server.sh', 'start-server.sh'),
-        ('tests/board_tcp_check.py', 'board_tcp_check.py'),
+        ('tests/board/board_tcp_check.py', 'board_tcp_check.py'),
         ('docs/process-board-test.md', 'README.md'),
         ('docs/architecture.md', 'architecture.md'),
     ):

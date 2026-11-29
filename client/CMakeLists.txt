@@ -7,20 +7,22 @@ qt_standard_project_setup()
 
 qt_add_executable(VehiclePanel
     WIN32 MACOSX_BUNDLE
-    main.cpp
-    mainwindow.cpp
-    mainwindow.h
-    device_connection.cpp
-    device_connection.h
-    protocol_parser.cpp
-    protocol_parser.h
-    mainwindow.ui
+    app/main.cpp
+    ui/mainwindow.cpp
+    ui/mainwindow.h
+    network/device_connection.cpp
+    network/device_connection.h
+    protocol/protocol_parser.cpp
+    protocol/protocol_parser.h
+    ui/mainwindow.ui
 )
 
 qt_add_translations(
     TARGETS VehiclePanel
-    TS_FILES VehiclePanel_zh_CN.ts
+    TS_FILES translations/VehiclePanel_zh_CN.ts
 )
+
+target_include_directories(VehiclePanel PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
 target_link_libraries(VehiclePanel
     PRIVATE
