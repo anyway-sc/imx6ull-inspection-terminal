@@ -35,6 +35,11 @@ target_include_directories(TcpOutputCheck PRIVATE "${SERVER}")
 target_compile_options(TcpOutputCheck PRIVATE -Wall -Wextra -Wpedantic -Werror)
 add_test(NAME TcpOutputCheck COMMAND TcpOutputCheck)
 
+add_executable(CommandProtocolCheck command_protocol_check.c "${SERVER}/command_protocol.c")
+target_include_directories(CommandProtocolCheck PRIVATE "${SERVER}")
+target_compile_options(CommandProtocolCheck PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME CommandProtocolCheck COMMAND CommandProtocolCheck)
+
 foreach(sensor sr501 sr04)
     add_executable(${sensor}ReadCheck ${sensor}_read_check.c "${SERVER}/${sensor}.c")
     target_include_directories(${sensor}ReadCheck PRIVATE "${SERVER}")
@@ -66,6 +71,7 @@ set_tests_properties(ServerThreadCheck PROPERTIES TIMEOUT 30)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     add_executable(MockTcpServer "${SERVER}/tcp_ping_server.c"
+        "${SERVER}/client_session.c" "${SERVER}/command_protocol.c" "${SERVER}/command_dispatch.c"
         "${SERVER}/tcp_output.c"
         "${SERVER}/sensor_sampler.c" "${SERVER}/camera_worker.c"
         "${SERVER}/ipc_protocol.c" "${SERVER}/process_manager.c" fake_devices.c)

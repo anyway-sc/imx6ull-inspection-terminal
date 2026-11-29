@@ -217,9 +217,49 @@ def check_backpressure_progress(executable):
             print(log)
 
 
+def check_input_boundaries(executable):
+    server = Server(executable)
+    connection = None
+    try:
+        connection = Connection()
+        # 正好 127 字节仍是一条合法长度的未知命令，后续命令不能被吞掉。
+        connection.send(b"x" * 127 + b"\nPING\n")
+        assert connection.receive() == b"ERR UNKNOWN_COMMAND\n"
+        assert connection.receive() == b"PONG\n"
+        connection.send(b"READ_SR04 1\0\nPING\n")
+        assert connection.receive() == b"ERR BAD_REQUEST\n"
+        assert connection.receive() == b"PONG\n"
+        # 上个连接留下的半条命令不能污染新连接。
+        connection.send(b"READ_SR")
+        connection.close()
+        connection = None
+        wait_for(server.idle)
+        connection = Connection()
+        connection.send(b"PING\n")
+        assert connection.receive() == b"PONG\n"
+        # 超限后整条连接作废，不得跳过坏行再执行后面的 PING。
+        connection.send(b"x" * 128 + b"\nPING\n")
+        try:
+            assert connection.reader.read(1) == b""
+        except ConnectionResetError:
+            pass
+        connection.close()
+        connection = None
+        wait_for(server.idle)
+        server.stop()
+        print("通过：命令长度边界、嵌入 NUL、半行断线及超限后的连接隔离")
+    finally:
+        if connection is not None:
+            connection.close()
+        log = server.close()
+        if sys.exc_info()[0] is not None:
+            print(log)
+
+
 if __name__ == "__main__":
     assert sys.platform.startswith("linux"), "网络集成测试需要 Linux /proc"
     CAMERA_SERVICE = str(Path(sys.argv[2]).resolve())
     check_protocol_and_reconnect(str(Path(sys.argv[1]).resolve()))
     check_slow_reader_and_signal(str(Path(sys.argv[1]).resolve()))
     check_backpressure_progress(str(Path(sys.argv[1]).resolve()))
+    check_input_boundaries(str(Path(sys.argv[1]).resolve()))
