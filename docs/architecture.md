@@ -19,7 +19,10 @@ flowchart LR
 
 | 文件 | 职责 |
 | --- | --- |
-| `tcp_ping_server.c` | 命令分发和主事件循环；poll 统一监听 TCP 读写、信号通知与相机 IPC |
+| `tcp_ping_server.c` | 程序启动、监听/接受连接、信号唤醒、统一 poll 调度和退出 |
+| `client_session.c` | 单个连接的输入/输出状态、相机代理、事件处理和资源释放 |
+| `command_protocol.c` | 不依赖设备的命令行分帧、命令识别和请求编号校验 |
+| `command_dispatch.c` | 命令到传感器/相机的显式映射、缓存读取、任务提交及回复排队 |
 | `tcp_output.c` | 有界回复队列、JPEG 所有权、发送偏移、每轮预算与总期限 |
 | `sensor_sampler.c` | 五个采集线程、完整快照、时效与失败检查、采样停止及 join |
 | `camera_worker.c` | 主进程 IPC 代理：任务排队、部分收发、完整图像校验、超时与重启策略 |
@@ -27,6 +30,25 @@ flowchart LR
 | `ipc_protocol.c` | 固定 40 字节大端消息头的编解码 |
 | `camera_service.c` | 子进程入口，串行执行 START / FRAME / STOP / CAPTURE |
 | `camera_capture.c` | 子进程独占 V4L2、四块 MMAP、JPEG 复制及设备释放 |
+
+## 服务端模块协作
+
+服务端按入口、连接、协议、业务分工。入口只创建和释放全局资源，并在统一 poll 中优先处理退出通知。`client_session_prepare()` 推进相机状态、取出可排队回复并给出 TCP/IPC 描述符和最长 100 ms 的等待；`client_session_handle()` 处理本轮事件，单轮最多接收 256 字节，发送继续遵守 `tcp_output` 的预算。
+
+每个连接独占一份半行缓存、发送队列和相机代理，借用全局采集器和客户端 fd。断线先 shutdown，随后统一释放发送队列和相机，最后由入口 close；下一连接重新创建状态。协议模块保留半条命令，按换行交付完整行；127 字节是上限，超长或业务回调失败后停止处理该连接后续字节。协议解析不访问 socket、时钟、采样器或相机，可单独测试。
+
+业务分发通过显式 switch 将命令映射为传感器类型或相机操作，不再依赖两个枚举的排列顺序。业务层只读快照、提交异步任务和排队回复；socket 的唯一发送入口位于连接模块。新增设备时分别添加命令定义和业务映射，事件循环无需修改。
+
+```mermaid
+flowchart LR
+    Entry[tcp_ping_server<br/>启动、poll、信号退出] --> Session[client_session<br/>连接状态与资源]
+    Session --> Protocol[command_protocol<br/>分帧与命令解析]
+    Protocol --> Dispatch[command_dispatch<br/>设备映射与回复]
+    Dispatch --> Sampler[sensor_sampler<br/>采样快照]
+    Dispatch --> Camera[camera_worker<br/>相机 IPC]
+    Dispatch --> Output[tcp_output<br/>发送队列与偏移]
+    Session --> Output
+```
 
 ## 传感器采集
 

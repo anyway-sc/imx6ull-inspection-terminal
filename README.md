@@ -95,7 +95,10 @@ docs/         架构、硬件、协议、构建部署及验证记录
 
 | 关键文件 | 职责 |
 | --- | --- |
-| [`server/tcp_ping_server.c`](server/tcp_ping_server.c) | TCP 主循环、命令解析、统一发送和信号通知处理 |
+| [`server/tcp_ping_server.c`](server/tcp_ping_server.c) | 程序入口、监听连接、统一事件调度与信号退出 |
+| [`server/client_session.c`](server/client_session.c) | 单连接的输入/输出状态、TCP/IPC 事件和资源回收 |
+| [`server/command_protocol.c`](server/command_protocol.c) | 文本流分帧、命令识别与编号校验 |
+| [`server/command_dispatch.c`](server/command_dispatch.c) | 设备命令映射、快照读取、相机任务提交及回复排队 |
 | [`server/tcp_output.c`](server/tcp_output.c) | 有界发送队列、短写续传、每轮发送预算、JPEG 归属与总期限 |
 | [`client/device_connection.cpp`](client/device_connection.cpp) | TCP 连接及消息派发 |
 | [`client/protocol_parser.cpp`](client/protocol_parser.cpp) | 文本/JPEG 分帧、部分接收缓存和协议长度校验 |
@@ -136,7 +139,7 @@ cmake --build build-server --parallel 2
 ctest --test-dir build-server --output-on-failure
 ```
 
-Linux 此配置包含九项非 Qt CTest，检查发送队列、采样同步、网络分帧、进程隔离、管道错误与资源回收；模拟网络检查要求本机 9000 端口空闲。Windows Qt 构建、十三项 CTest 和额外检查见 [构建说明](docs/build.md) 与 [测试说明](tests/README.md)。主机产物不能直接上传到 ARM 板。
+Linux 此配置包含十项非 Qt CTest，检查命令协议、发送队列、采样同步、网络分帧、进程隔离、管道错误与资源回收；模拟网络检查要求本机 9000 端口空闲。Windows Qt 构建、十四项 CTest 和额外检查见 [构建说明](docs/build.md) 与 [测试说明](tests/README.md)。主机产物不能直接上传到 ARM 板。
 
 ### Qt 连接与板端启动
 
@@ -157,7 +160,8 @@ SysV 包装入口依赖板端现有的 `start-usb-adb.sh`，该脚本未纳入�
 
 | 范围 | 已有证据与待办 |
 | --- | --- |
-| 本轮框架优化本机回归 | Windows 13/13、Linux 9/9 CTest 通过，见 [验证记录](docs/validation.md)；本轮尚未执行 ARM 正式链接或板端实测 |
+| 2026-11-29 服务端模块拆分 | Windows 14/14、Linux 10/10 CTest 通过，见 [验证记录](docs/validation.md)；尚未执行本版 ARM 正式链接或板端实测 |
+| 2026-11-28 非阻塞发送版回归 | Windows 13/13、Linux 9/9 CTest 通过，见 [验证记录](docs/validation.md) |
 | 此前管道版主机回归 | 历史源码基线 `c72e1e2` 的 Windows 11/11、Linux 8/8 CTest 通过，见 [Actions 记录](https://github.com/anyway-sc/imx6ull-inspection-terminal/actions/runs/44514391758) |
 | 当前管道版 ARM 静态检查 | 十二个正式 C 文件的 ARM 目标语法与 Clang core/unix 分析通过；没有执行正式 ARM 链接 |
 | 当前管道版实机验收 | 匹配工具链链接、五路设备与相机、故障恢复、父子进程资源和场景联动仍需重新验收 |
